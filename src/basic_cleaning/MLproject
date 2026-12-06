@@ -5,22 +5,22 @@ entry_points:
   main:
     parameters:
       input_artifact:
-        description: ## ADD DESCRIPTION
+        description: Versioned raw CSV artifact
         type: string
       output_artifact:
-        description: ## ADD DESCRIPTION
+        description: Name of the cleaned CSV artifact
         type: string
       output_type:
-        description: ## ADD DESCRIPTION
+        description: W&B type of the cleaned artifact
         type: string
       output_description:
-        description: ## ADD DESCRIPTION
+        description: Description of the cleaned artifact
         type: string
       min_price:
-        description: ## ADD DESCRIPTION
+        description: Inclusive minimum nightly price
         type: float
       max_price:
-        description: ## ADD DESCRIPTION
+        description: Inclusive maximum nightly price
         type: float
 
     command: >-

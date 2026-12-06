@@ -1,95 +1,79 @@
 import json
-
-import mlflow
-import tempfile
 import os
-import wandb
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import hydra
-from omegaconf import DictConfig
-
-_steps = [
-    "download",
-    "basic_cleaning",
-    "data_check",
-    "data_split",
-    "train_random_forest",
-    # NOTE: We do not include this in the steps so it is not run by mistake.
-    # You first need to promote a model export to "prod" before you can run this,
-    # then you need to run this step explicitly
-#    "test_regression_model"
-]
+import mlflow
+from omegaconf import DictConfig, OmegaConf
 
 
-# This automatically reads in the configuration
-@hydra.main(version_base=None, config_name='config', config_path='.')  # Adding version_base for Python 3.13 compatibility
+@hydra.main(version_base=None, config_name="config", config_path=".")
 def go(config: DictConfig):
+    main, etl, modeling = config.main, config.etl, config.modeling
+    artifacts = config.artifacts
+    os.environ["WANDB_PROJECT"] = main.project_name
+    os.environ["WANDB_RUN_GROUP"] = main.experiment_name
 
-    # Setup the wandb experiment. All runs will be grouped under this name
-    os.environ["WANDB_PROJECT"] = config["main"]["project_name"]
-    os.environ["WANDB_RUN_GROUP"] = config["main"]["experiment_name"]
+    root = Path(hydra.utils.get_original_cwd())
+    components = root / main.components_repository
 
-    # Steps to execute
-    steps_par = config['main']['steps']
-    active_steps = steps_par.split(",") if steps_par != "all" else _steps
+    def execute(directory, **parameters):
+        mlflow.run(str(directory), "main", env_manager=main.env_manager,
+                   parameters=parameters)
 
-    # Move to a temporary directory
-    with tempfile.TemporaryDirectory() as tmp_dir:
+    with TemporaryDirectory() as tmp_dir:
+        # Keep the serialized configuration unique to this invocation.
+        rf_config = os.path.join(tmp_dir, "rf_config.json")
+        prices = {"min_price": etl.min_price, "max_price": etl.max_price}
+        split = {"random_seed": modeling.random_seed, "stratify_by": modeling.stratify_by}
+        steps = {
+            "download": (components / "get_data", {
+                "sample": etl.sample,
+                **OmegaConf.to_container(artifacts.raw),
+            }),
+            "basic_cleaning": (root / "src/basic_cleaning", {
+                "input_artifact": artifacts.raw_current,
+                **OmegaConf.to_container(artifacts.cleaned),
+                **prices,
+            }),
+            "data_check": (root / "src/data_check", {
+                "csv": artifacts.clean_current,
+                "ref": artifacts.clean_reference,
+                "kl_threshold": config.data_check.kl_threshold,
+                **prices,
+            }),
+            "data_split": (components / "train_val_test_split", {
+                "input": artifacts.clean_current,
+                "test_size": modeling.test_size,
+                **split,
+            }),
+            "train_random_forest": (root / "src/train_random_forest", {
+                "trainval_artifact": artifacts.trainval,
+                "output_artifact": artifacts.model,
+                "rf_config": rf_config,
+                "val_size": modeling.val_size,
+                "max_tfidf_features": modeling.max_tfidf_features,
+                **split,
+            }),
+            "test_regression_model": (components / "test_regression_model", {
+                "mlflow_model": artifacts.production_model,
+                "test_dataset": artifacts.test,
+            }),
+        }
+        active = ([step for step in steps if step != "test_regression_model"]
+                  if main.steps == "all" else [step.strip() for step in main.steps.split(",")])
+        unknown = set(active) - steps.keys()
+        if unknown:
+            raise ValueError(f"Unknown pipeline steps: {', '.join(sorted(unknown))}")
 
-        if "download" in active_steps:
-            # Download file and load in W&B
-            _ = mlflow.run(
-                f"{config['main']['components_repository']}/get_data",
-                "main",
-                env_manager="conda",
-                parameters={
-                    "sample": config["etl"]["sample"],
-                    "artifact_name": "sample.csv",
-                    "artifact_type": "raw_data",
-                    "artifact_description": "Raw file as downloaded"
-                },
-            )
-
-        if "basic_cleaning" in active_steps:
-            ##################
-            # Implement here #
-            ##################
-            pass
-
-        if "data_check" in active_steps:
-            ##################
-            # Implement here #
-            ##################
-            pass
-
-        if "data_split" in active_steps:
-            ##################
-            # Implement here #
-            ##################
-            pass
-
-        if "train_random_forest" in active_steps:
-
-            # NOTE: we need to serialize the random forest configuration into JSON
-            rf_config = os.path.abspath("rf_config.json")
+        if "train_random_forest" in active:
             with open(rf_config, "w+") as fp:
-                json.dump(dict(config["modeling"]["random_forest"].items()), fp)  # DO NOT TOUCH
+                json.dump(dict(config["modeling"]["random_forest"].items()), fp)
 
-            # NOTE: use the rf_config we just created as the rf_config parameter for the train_random_forest
-            # step
-
-            ##################
-            # Implement here #
-            ##################
-
-            pass
-
-        if "test_regression_model" in active_steps:
-
-            ##################
-            # Implement here #
-            ##################
-
-            pass
+        for step, (directory, parameters) in steps.items():
+            if step in active:
+                execute(directory, **parameters)
 
 
 if __name__ == "__main__":

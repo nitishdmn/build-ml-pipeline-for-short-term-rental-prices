@@ -4,6 +4,10 @@
 import argparse
 import logging
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pandas as pd
 import wandb
 
 
@@ -12,16 +16,27 @@ logger = logging.getLogger()
 
 
 def go(args):
-    run = wandb.init(job_type="basic_cleaning")
-    run.config.update(args)
+    if args.min_price > args.max_price:
+        raise ValueError("min_price must be less than or equal to max_price")
 
-    # Download input artifact. This will also log that this script is using this
-    # particular version of the artifact.
-    # artifact_local_path = run.use_artifact(args.input_artifact).file()
+    with TemporaryDirectory() as directory, wandb.init(job_type="basic_cleaning") as run:
+        run.config.update(args)
+        logger.info("Loading %s", args.input_artifact)
+        data = pd.read_csv(run.use_artifact(args.input_artifact).file())
 
-    ######################
-    # YOUR CODE HERE     #
-    ######################
+        logger.info("Filtering prices outside [%s, %s]", args.min_price, args.max_price)
+        data = data.loc[data["price"].between(args.min_price, args.max_price)].copy()
+        logger.info("Converting last_review to datetime")
+        data["last_review"] = pd.to_datetime(data["last_review"])
+
+        output_path = Path(directory) / "clean_sample.csv"
+        logger.info("Saving %d rows and uploading %s", len(data), args.output_artifact)
+        data.to_csv(output_path, index=False)
+        artifact = wandb.Artifact(
+            args.output_artifact, type=args.output_type, description=args.output_description
+        )
+        artifact.add_file(str(output_path))
+        run.log_artifact(artifact).wait()
 
 
 if __name__ == "__main__":
@@ -29,38 +44,38 @@ if __name__ == "__main__":
 
     parser.add_argument(
         "--input_artifact",
-        type=## INSERT TYPE HERE: str, float or int,
-        help=## INSERT DESCRIPTION HERE,
+        type=str,
+        help="Versioned raw CSV artifact",
         required=True,
     )
     parser.add_argument(
         "--output_artifact",
-        type=## INSERT TYPE HERE: str, float or int,
-        help=## INSERT DESCRIPTION HERE,
+        type=str,
+        help="Name of the cleaned CSV artifact",
         required=True,
     )
     parser.add_argument(
         "--output_type",
-        type=## INSERT TYPE HERE: str, float or int,
-        help=## INSERT DESCRIPTION HERE,
+        type=str,
+        help="W&B type of the cleaned artifact",
         required=True,
     )
     parser.add_argument(
         "--output_description",
-        type=## INSERT TYPE HERE: str, float or int,
-        help=## INSERT DESCRIPTION HERE,
+        type=str,
+        help="Description of the cleaned artifact",
         required=True,
     )
     parser.add_argument(
         "--min_price",
-        type=## INSERT TYPE HERE: str, float or int,
-        help=## INSERT DESCRIPTION HERE,
+        type=float,
+        help="Inclusive minimum nightly price",
         required=True,
     )
     parser.add_argument(
         "--max_price",
-        type=## INSERT TYPE HERE: str, float or int,
-        help=## INSERT DESCRIPTION HERE,
+        type=float,
+        help="Inclusive maximum nightly price",
         required=True,
     )
 

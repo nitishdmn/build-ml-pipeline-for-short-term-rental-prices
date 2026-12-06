@@ -4,8 +4,8 @@ This script trains a Random Forest
 """
 import argparse
 import logging
-import os
-import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import matplotlib.pyplot as plt
 
 import mlflow
@@ -27,11 +27,14 @@ from sklearn.pipeline import Pipeline, make_pipeline
 
 def delta_date_feature(dates):
     """
-    Given a 2d array containing dates (in any format recognized by pd.to_datetime), it returns the delta in days
-    between each date and the most recent date in its column
+    Return days since a fixed origin for each review date.
+    A fixed origin makes single-row and batch predictions consistent.
     """
     date_sanitized = pd.DataFrame(dates).apply(pd.to_datetime)
-    return date_sanitized.apply(lambda d: (d.max() -d).dt.days, axis=0).to_numpy()
+    return (date_sanitized - pd.Timestamp("2010-01-01")).apply(
+        lambda column: column.dt.days
+    ).to_numpy()
+
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)-15s %(message)s")
@@ -40,100 +43,67 @@ logger = logging.getLogger()
 
 def go(args):
 
-    run = wandb.init(job_type="train_random_forest")
-    run.config.update(args)
+    with TemporaryDirectory() as directory, wandb.init(job_type="train_random_forest") as run:
+        run.config.update(args)
+        with open(args.rf_config) as fp:
+            rf_config = json.load(fp)
+        rf_config["random_state"] = args.random_seed
+        run.config.update(rf_config)
 
-    # Get the Random Forest configuration and update W&B
-    with open(args.rf_config) as fp:
-        rf_config = json.load(fp)
-    run.config.update(rf_config)
+        # Fetch the training and validation data and record its lineage.
+        logger.info("Downloading %s", args.trainval_artifact)
+        X = pd.read_csv(run.use_artifact(args.trainval_artifact).file())
+        y = X.pop("price")
+        stratify = X[args.stratify_by] if args.stratify_by != "none" else None
+        X_train, X_val, y_train, y_val = train_test_split(
+            X, y, test_size=args.val_size, stratify=stratify, random_state=args.random_seed
+        )
 
-    # Fix the random seed for the Random Forest, so we get reproducible results
-    rf_config['random_state'] = args.random_seed
+        # Fit feature preprocessing and the forest on the training split.
+        sk_pipe, processed_features = get_inference_pipeline(rf_config, args.max_tfidf_features)
+        logger.info("Fitting random forest")
+        sk_pipe.fit(X_train, y_train)
+        y_pred = sk_pipe.predict(X_val)
+        r_squared = sk_pipe.score(X_val, y_val)
+        mae = mean_absolute_error(y_val, y_pred)
+        logger.info("Validation R² %.4f, MAE $%.2f", r_squared, mae)
 
-    ######################################
-    # Use run.use_artifact(...).file() to get the train and validation artifact (args.trainval_artifact)
-    # and save the returned path in train_local_path
-    trainval_local_path = # YOUR CODE HERE
-    ######################################
+        # Export the complete inference pipeline in MLflow sklearn format.
+        model_directory = Path(directory) / "random_forest_dir"
+        mlflow.sklearn.save_model(sk_pipe, str(model_directory))
 
-    X = pd.read_csv(trainval_local_path)
-    y = X.pop("price")  # this removes the column "price" from X and puts it into y
-
-    logger.info(f"Minimum price: {y.min()}, Maximum price: {y.max()}")
-
-    X_train, X_val, y_train, y_val = train_test_split(
-        X, y, test_size=args.val_size, stratify=X[args.stratify_by], random_state=args.random_seed
-    )
-
-    logger.info("Preparing sklearn pipeline")
-
-    sk_pipe, processed_features = get_inference_pipeline(rf_config, args.max_tfidf_features)
-
-    # Then fit it to the X_train, y_train data
-    logger.info("Fitting")
-
-    ######################################
-    # Fit the pipeline sk_pipe by calling the .fit method on X_train and y_train
-    # YOUR CODE HERE
-    ######################################
-
-    # Compute r2 and MAE
-    logger.info("Scoring")
-    r_squared = sk_pipe.score(X_val, y_val)
-
-    y_pred = sk_pipe.predict(X_val)
-    mae = mean_absolute_error(y_val, y_pred)
-
-    logger.info(f"Score: {r_squared}")
-    logger.info(f"MAE: {mae}")
-
-    logger.info("Exporting model")
-
-    # Save model package in the MLFlow sklearn format
-    if os.path.exists("random_forest_dir"):
-        shutil.rmtree("random_forest_dir")
-
-    ######################################
-    # Save the sk_pipe pipeline as a mlflow.sklearn model in the directory "random_forest_dir"
-    # HINT: use mlflow.sklearn.save_model
-    # YOUR CODE HERE
-    ######################################
-
-    ######################################
-    # Upload the model we just exported to W&B
-    # HINT: use wandb.Artifact to create an artifact. Use args.output_artifact as artifact name, "model_export" as
-    # type, provide a description and add rf_config as metadata. Then, use the .add_dir method of the artifact instance
-    # you just created to add the "random_forest_dir" directory to the artifact, and finally use
-    # run.log_artifact to log the artifact to the run
-    # YOUR CODE HERE
-    ######################################
-
-    # Plot feature importance
-    fig_feat_imp = plot_feature_importance(sk_pipe, processed_features)
-
-    ######################################
-    # Here we save r_squared under the "r2" key
-    run.summary['r2'] = r_squared
-    # Now log the variable "mae" under the key "mae".
-    # YOUR CODE HERE
-    ######################################
-
-    # Upload to W&B the feture importance visualization
-    run.log(
-        {
-          "feature_importance": wandb.Image(fig_feat_imp),
-        }
-    )
+        # Publish the candidate and its validation metrics in W&B.
+        artifact = wandb.Artifact(
+            args.output_artifact,
+            type="model_export",
+            description="Fitted preprocessing and random forest for nightly price inference",
+            metadata={
+                **rf_config,
+                "max_tfidf_features": args.max_tfidf_features,
+                "mae": mae,
+                "r2": r_squared,
+            },
+        )
+        artifact.add_dir(str(model_directory))
+        run.summary["r2"] = r_squared
+        run.summary["mae"] = mae
+        fig = plot_feature_importance(sk_pipe, processed_features)
+        run.log({"feature_importance": wandb.Image(fig)})
+        plt.close(fig)
+        run.log_artifact(artifact).wait()
 
 
 def plot_feature_importance(pipe, feat_names):
-    # We collect the feature importance for all non-nlp features first
-    feat_imp = pipe["random_forest"].feature_importances_[: len(feat_names)-1]
-    # For the NLP feature we sum across all the TF-IDF dimensions into a global
-    # NLP importance
-    nlp_importance = sum(pipe["random_forest"].feature_importances_[len(feat_names) - 1:])
-    feat_imp = np.asarray(np.append(feat_imp, nlp_importance))  # Using np.asarray for future compatibility
+    preprocessor = pipe["preprocessor"]
+    importances = pipe["random_forest"].feature_importances_
+    # Sum encoded borough categories and title tokens back into their source features.
+    feat_imp = np.concatenate([
+        np.atleast_1d(importances[preprocessor.output_indices_["ordinal_cat"]].sum()),
+        np.atleast_1d(importances[preprocessor.output_indices_["non_ordinal_cat"]].sum()),
+        importances[preprocessor.output_indices_["impute_zero"]],
+        np.atleast_1d(importances[preprocessor.output_indices_["transform_date"]].sum()),
+        np.atleast_1d(importances[preprocessor.output_indices_["transform_name"]].sum()),
+    ])
     fig_feat_imp, sub_feat_imp = plt.subplots(figsize=(10, 10), layout='constrained')  # Using constrained layout
     sub_feat_imp.bar(np.arange(feat_imp.shape[0]), feat_imp, color="r", align="center")
     sub_feat_imp.set_xticks(np.arange(feat_imp.shape[0]))
@@ -147,17 +117,16 @@ def get_inference_pipeline(rf_config, max_tfidf_features):
     # for room type: 'Entire home/apt' > 'Private room' > 'Shared room'
     ordinal_categorical = ["room_type"]
     non_ordinal_categorical = ["neighbourhood_group"]
-    # NOTE: we do not need to impute room_type because the type of the room
-    # is mandatory on the websites, so missing values are not possible in production
-    # (nor during training). That is not true for neighbourhood_group
-    ordinal_categorical_preproc = OrdinalEncoder()
-
-    ######################################
-    # Build a pipeline with two steps:
-    # 1 - A SimpleImputer(strategy="most_frequent") to impute missing values
-    # 2 - A OneHotEncoder() step to encode the variable
-    non_ordinal_categorical_preproc = # YOUR CODE HERE
-    ######################################
+    ordinal_categorical_preproc = OrdinalEncoder(
+        categories=[["Shared room", "Private room", "Entire home/apt"]],
+        handle_unknown="use_encoded_value",
+        unknown_value=-1,
+        encoded_missing_value=-1,
+    )
+    non_ordinal_categorical_preproc = make_pipeline(
+        SimpleImputer(strategy="most_frequent"),
+        OneHotEncoder(handle_unknown="ignore"),
+    )
 
     # Let's impute the numerical columns to make sure we can handle missing values
     # (note that we do not scale because the RF algorithm does not need that)
@@ -182,15 +151,10 @@ def get_inference_pipeline(rf_config, max_tfidf_features):
     )
 
     # Some minimal NLP for the "name" column
-    reshape_to_1d = FunctionTransformer(
-        lambda x: x.squeeze(),
-        validate=False,
-        feature_names_out="one-to-one",
-    )
     name_tfidf = make_pipeline(
         SimpleImputer(strategy="constant", fill_value=""),
         FunctionTransformer(
-            lambda x: x.squeeze(),
+            lambda x: x.ravel(),
             validate=False,
             feature_names_out="one-to-one",
         ),
@@ -218,19 +182,17 @@ def get_inference_pipeline(rf_config, max_tfidf_features):
     # Create random forest
     random_forest = RandomForestRegressor(**rf_config)
 
-    ######################################
-    # Create the inference pipeline. The pipeline must have 2 steps: a step called "preprocessor" applying the
-    # ColumnTransformer instance that we saved in the `preprocessor` variable, and a step called "random_forest"
-    # with the random forest instance that we just saved in the `random_forest` variable.
-    # HINT: Use the explicit Pipeline constructor so you can assign the names to the steps, do not use make_pipeline
-    sk_pipe = # YOUR CODE HERE
+    sk_pipe = Pipeline([
+        ("preprocessor", preprocessor),
+        ("random_forest", random_forest),
+    ])
 
     return sk_pipe, processed_features
 
 
 if __name__ == "__main__":
 
-    parser = argparse.ArgumentParser(description="Basic cleaning of dataset")
+    parser = argparse.ArgumentParser(description="Train and export a random forest price model")
 
     parser.add_argument(
         "--trainval_artifact",
@@ -262,9 +224,9 @@ if __name__ == "__main__":
 
     parser.add_argument(
         "--rf_config",
-        help="Random forest configuration. A JSON dict that will be passed to the "
+        help="Path to a JSON configuration passed to the "
         "scikit-learn constructor for RandomForestRegressor.",
-        default="{}",
+        required=True,
     )
 
     parser.add_argument(

@@ -1,10 +1,25 @@
 main:
   components_repository: "components"
-  # All the intermediate files will be copied to this directory at the end of the run.
-  # Set this to null if you are running in prod
+  env_manager: conda
   project_name: nyc_airbnb
   experiment_name: development
   steps: all
+artifacts:
+  raw:
+    artifact_name: sample.csv
+    artifact_type: raw_data
+    artifact_description: Raw file as downloaded
+  raw_current: ${artifacts.raw.artifact_name}:latest
+  cleaned:
+    output_artifact: clean_sample.csv
+    output_type: clean_sample
+    output_description: Price outliers filtered and review dates parsed with missing values retained
+  clean_current: ${artifacts.cleaned.output_artifact}:latest
+  clean_reference: ${artifacts.cleaned.output_artifact}:reference
+  trainval: trainval_data.csv:latest
+  test: test_data.csv:latest
+  model: random_forest_export
+  production_model: ${artifacts.model}:prod
 etl:
   sample: "sample1.csv"
   min_price: 10 # dollars
@@ -22,7 +37,7 @@ modeling:
   stratify_by: "neighbourhood_group"
   # Maximum number of features to consider for the TFIDF applied to the title of the
   # insertion (the column called "name")
-  max_tfidf_features: 5
+  max_tfidf_features: 30
   # NOTE: you can put here any parameter that is accepted by the constructor of
   # RandomForestRegressor. This is a subsample, but more could be added:
   random_forest:
@@ -33,6 +48,6 @@ modeling:
     # Here -1 means all available cores
     n_jobs: -1
     criterion: squared_error
-    max_features: 0.5
+    max_features: 0.33
     # DO not change the following
     oob_score: true

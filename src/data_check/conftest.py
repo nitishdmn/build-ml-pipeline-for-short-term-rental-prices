@@ -11,36 +11,26 @@ def pytest_addoption(parser):
     parser.addoption("--max_price", action="store")
 
 
-@pytest.fixture(scope='session')
-def data(request):
-    run = wandb.init(job_type="data_tests", resume=True)
+@pytest.fixture(scope="session")
+def tracking_run():
+    with wandb.init(job_type="data_tests") as run:
+        yield run
 
-    # Download input artifact. This will also note that this script is using this
-    # particular version of the artifact
-    data_path = run.use_artifact(request.config.option.csv).file()
 
-    if data_path is None:
+@pytest.fixture(scope="session")
+def data(request, tracking_run):
+    artifact = request.config.option.csv
+    if not artifact:
         pytest.fail("You must provide the --csv option on the command line")
-
-    df = pd.read_csv(data_path)
-
-    return df
+    return pd.read_csv(tracking_run.use_artifact(artifact).file())
 
 
-@pytest.fixture(scope='session')
-def ref_data(request):
-    run = wandb.init(job_type="data_tests", resume=True)
-
-    # Download input artifact. This will also note that this script is using this
-    # particular version of the artifact
-    data_path = run.use_artifact(request.config.option.ref).file()
-
-    if data_path is None:
+@pytest.fixture(scope="session")
+def ref_data(request, tracking_run):
+    artifact = request.config.option.ref
+    if not artifact:
         pytest.fail("You must provide the --ref option on the command line")
-
-    df = pd.read_csv(data_path)
-
-    return df
+    return pd.read_csv(tracking_run.use_artifact(artifact).file())
 
 
 @pytest.fixture(scope='session')
