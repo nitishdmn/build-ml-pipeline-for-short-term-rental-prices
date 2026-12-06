@@ -6,6 +6,14 @@ to be retrained with the same cadence, necessitating an end-to-end pipeline that
 
 In this project you will build such a pipeline.
 
+## Project results
+
+- [GitHub repository](https://github.com/nitishdmn/build-ml-pipeline-for-short-term-rental-prices)
+- [Weights & Biases project](https://wandb.ai/nitishdhiman321-udacity/nyc_airbnb)
+- Model artifact `random_forest_export:v12` has the `prod` alias.
+- Validation MAE was $33.76 per night. Held-out test MAE was $33.30 per night.
+
+  
 ## Table of contents
 
 - [Introduction](#build-an-ML-Pipeline-for-Short-Term-Rental-Prices-in-NYC)
