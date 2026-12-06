@@ -29,6 +29,12 @@ def go(args):
         logger.info("Converting last_review to datetime")
         data["last_review"] = pd.to_datetime(data["last_review"])
 
+        inside_nyc = (
+            data["longitude"].between(-74.25, -73.50)
+            & data["latitude"].between(40.5, 41.2)
+        )
+        logger.info("Removing %d rows outside the NYC bounds", (~inside_nyc).sum())
+        data = data.loc[inside_nyc].copy()
         output_path = Path(directory) / "clean_sample.csv"
         logger.info("Saving %d rows and uploading %s", len(data), args.output_artifact)
         data.to_csv(output_path, index=False)
