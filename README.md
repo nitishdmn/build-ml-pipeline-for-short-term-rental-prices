@@ -9,7 +9,7 @@ In this project you will build such a pipeline.
 ## Project results
 
 - [GitHub repository](https://github.com/nitishdmn/build-ml-pipeline-for-short-term-rental-prices)
-- [Weights & Biases project](https://wandb.ai/nitishdhiman321-udacity/nyc_airbnb)
+- [Weights & Biases project](https://forge.coreweave.com/wandb/nitishdhiman321-udacity/nyc_airbnb/overview)
 - Model artifact `random_forest_export:v12` has the `prod` alias.
 - Validation MAE was $33.76 per night. Held-out test MAE was $33.30 per night.
 
